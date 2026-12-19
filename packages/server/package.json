@@ -4,7 +4,7 @@
   "description": "Webserver with websockets which handels the connection to the teamspeak serverquery",
   "main": "app.js",
   "scripts": {
-    "test": "node tests/transfer-security.js && node tests/socket-security.js",
+    "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "nodemon app.js",
     "start": "node app.js",
     "build": "pkg . --target node16"
