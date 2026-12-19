@@ -51,6 +51,20 @@ socket.init = (server, corsOptions) => {
     log.info("Socket.io connected");
 
     /**
+     * A client can emit an event without an acknowledgement callback.
+     * Calling the callback then throws a TypeError and the whole process is
+     * killed (GHSA-q8qp-jj9v-chmf). Responses are only sent if the client
+     * provided a callback.
+     * @param  {Function} fn      - socket.io callback function
+     * @param  {Object}   payload - data which is sent back to the client
+     */
+    const acknowledge = (fn, payload) => {
+      if (typeof fn === "function") {
+        fn(payload);
+      }
+    };
+
+    /**
      * Send the TeamSpeak error message back to the frontend.
      * Check if the connection to the ServerQuery is established.
      * @param  {Object}   err - error object
@@ -60,13 +74,13 @@ socket.init = (server, corsOptions) => {
       log.error(err.message);
 
       if (ServerQuery.query && ServerQuery.query.connected) {
-        fn({
+        acknowledge(fn, {
           message: err.message,
           id: err.id,
           connected: true,
         });
       } else {
-        fn({
+        acknowledge(fn, {
           message: err.message,
           connected: false,
         });
@@ -87,7 +101,7 @@ socket.init = (server, corsOptions) => {
     const handleResponse = (response, fn) => {
       response = JSON.stringify(response, (k, v) => (v === undefined ? "" : v));
 
-      fn(JSON.parse(response));
+      acknowledge(fn, JSON.parse(response));
     };
 
     /**
@@ -149,9 +163,9 @@ socket.init = (server, corsOptions) => {
       try {
         let decoded = jwt.verify(token, config.secret);
 
-        fn(decoded);
+        acknowledge(fn, decoded);
       } catch (err) {
-        fn(err.message);
+        acknowledge(fn, err.message);
       }
     });
 
@@ -223,7 +237,7 @@ socket.init = (server, corsOptions) => {
           config.secret
         );
 
-        fn({ token });
+        acknowledge(fn, { token });
       } catch (err) {
         handleServerQueryError(err, fn);
       }
