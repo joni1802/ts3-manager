@@ -1,6 +1,6 @@
 {
   "name": "ts3-manager",
-  "version": "v2.2.6",
+  "version": "v2.2.7",
   "workspaces": [
     "packages/*"
   ],
