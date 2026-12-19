@@ -31,11 +31,17 @@ const sanatizeUsername = function (input) {
 
 /**
  * Removes characters which could break the content-disposition header.
+ * TeamSpeak file paths always contain the directory of the file
+ * (e.g. "/channel_2/picture.png" or "/avatar.jpg"). Browsers treat the
+ * slashes in the filename as a path and replace them with underscores, so
+ * only the last segment of the path is used as the file name.
  * @param {String} input
  * @returns {String}
  */
 const sanatizeFilename = function (input) {
   const filename = String(input || "")
+    .split(/[\\/]/)
+    .pop()
     .replace(/[\r\n"']/g, "")
     .trim();
 

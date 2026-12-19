@@ -84,7 +84,7 @@ router.get("/download", (req, res, next) => {
 
       res.setHeader(
         "content-disposition",
-        `attachment; filename="${sanatizer.sanatizeFilename(transfer.name)}"`
+        `attachment; filename="${sanatizer.sanatizeFilename(transfer.name)}"`,
       );
       res.setHeader("content-type", "application/octet-stream");
       res.setHeader("content-length", transfer.size);
@@ -204,7 +204,7 @@ router.post("/upload", (req, res, next) => {
 router.get("/teamspeak-versions", async (req, res, next) => {
   try {
     let data = await fetch(
-      "https://www.teamspeak.com/versions/server.json"
+      "https://www.teamspeak.com/versions/server.json",
     ).then((data) => data.json());
 
     res.json(data);
