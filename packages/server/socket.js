@@ -8,9 +8,30 @@ socket.init = (server, corsOptions) => {
   });
   const crypto = require("crypto");
   const jwt = require("jsonwebtoken");
-  const { logger, whitelist, sanatizer } = require("./utils");
+  const dns = require("dns");
+  const { logger, whitelist, sanatizer, transfers } = require("./utils");
   const cookie = require("cookie");
   const { TeamSpeak } = require("ts3-nodejs-library");
+
+  /**
+   * ServerQuery commands which hand out a file transfer key and a port.
+   * They must not be callable through the generic execute route, otherwise the
+   * client could use /api/download and /api/upload as a TCP proxy.
+   */
+  const BLOCKED_COMMANDS = new Set(["ftinitdownload", "ftinitupload"]);
+
+  /**
+   * Resolve a hostname to an ip address and remember it for the whole session.
+   * This prevents DNS rebinding attacks where the same hostname resolves to a
+   * different host after the login.
+   * @param  {String} host
+   * @return {String}
+   */
+  const resolveHost = async (host) => {
+    const { address } = await dns.promises.lookup(host);
+
+    return sanatizer.sanatizeHostname(address);
+  };
 
   /**
    * Client connects automatically to the websocket server.
@@ -24,6 +45,8 @@ socket.init = (server, corsOptions) => {
       ? cookie.parse(socket.handshake.headers.cookie)
       : {};
     let ServerQuery = {};
+    let sessionId = null;
+    let session = { host: "", ip: "" };
 
     log.info("Socket.io connected");
 
@@ -141,6 +164,17 @@ socket.init = (server, corsOptions) => {
 
         whitelist.check(decoded.host);
 
+        // A token without credentials is not a valid ServerQuery session.
+        if (!decoded.username || !decoded.password) {
+          throw new Error("ServerQuery username and password are required");
+        }
+
+        sessionId = decoded.sessionId;
+        session = {
+          host: decoded.host,
+          ip: decoded.ip || decoded.host,
+        };
+
         ServerQuery = await TeamSpeak.connect(decoded);
 
         if (serverId) {
@@ -169,13 +203,111 @@ socket.init = (server, corsOptions) => {
 
         whitelist.check(validOptions.host);
 
+        // Pin the ip address of the TeamSpeak server for this session. All file
+        // transfers are only allowed to this address.
+        const ip = await resolveHost(validOptions.host);
+
+        sessionId = crypto.randomBytes(16).toString("hex");
+        session = { host: validOptions.host, ip };
+
         ServerQuery = await TeamSpeak.connect(validOptions);
 
         log.info("ServerQuery connected");
 
-        token = jwt.sign(validOptions, config.secret);
+        token = jwt.sign(
+          {
+            ...validOptions,
+            ip,
+            sessionId,
+          },
+          config.secret
+        );
 
         fn({ token });
+      } catch (err) {
+        handleServerQueryError(err, fn);
+      }
+    });
+
+    /**
+     * Start a file download through the ServerQuery.
+     * The transfer key and the port are stored on the server and the client
+     * only gets an opaque transfer id.
+     */
+    socket.on("teamspeak-initdownload", async (download, fn) => {
+      try {
+        const response = await ServerQuery.execute("ftinitdownload", {
+          clientftfid: Number(download.clientftfid) || 0,
+          name: String(download.path || ""),
+          cid: download.cid,
+          cpw: download.cpw || "",
+          seekpos: Number(download.seekpos) || 0,
+        });
+
+        const { ftkey, port, size } = response[0];
+
+        const transfer = transfers.register({
+          sessionId,
+          host: session.host,
+          ip: session.ip,
+          port,
+          ftkey,
+          size,
+          name: String(download.path || ""),
+          direction: "download",
+        });
+
+        handleResponse(
+          {
+            transferId: transfer.id,
+            size: transfer.size,
+            name: transfer.name,
+          },
+          fn
+        );
+      } catch (err) {
+        handleServerQueryError(err, fn);
+      }
+    });
+
+    /**
+     * Start a file upload through the ServerQuery.
+     * The transfer key and the port are stored on the server and the client
+     * only gets an opaque transfer id.
+     */
+    socket.on("teamspeak-initupload", async (options, fn) => {
+      try {
+        const response = await ServerQuery.execute("ftinitupload", {
+          clientftfid: Number(options.clientftfid) || 0,
+          name: String(options.name || ""),
+          cid: options.cid,
+          size: Number(options.size) || 0,
+          cpw: options.cpw || "",
+          overwrite: options.overwrite === undefined ? 1 : options.overwrite,
+          resume: options.resume || 0,
+        });
+
+        const { ftkey, port } = response[0];
+
+        const transfer = transfers.register({
+          sessionId,
+          host: session.host,
+          ip: session.ip,
+          port,
+          ftkey,
+          size: Number(options.size) || 0,
+          name: String(options.name || ""),
+          direction: "upload",
+        });
+
+        handleResponse(
+          {
+            transferId: transfer.id,
+            size: transfer.size,
+            name: transfer.name,
+          },
+          fn
+        );
       } catch (err) {
         handleServerQueryError(err, fn);
       }
@@ -188,6 +320,12 @@ socket.init = (server, corsOptions) => {
       let { command, params, options } = query;
 
       try {
+        if (BLOCKED_COMMANDS.has(String(command || "").toLowerCase())) {
+          throw new Error(
+            "File transfers have to be started with teamspeak-initdownload or teamspeak-initupload"
+          );
+        }
+
         let response = await ServerQuery.execute(command, params, options);
 
         handleResponse(response, fn);
@@ -291,6 +429,10 @@ socket.init = (server, corsOptions) => {
      */
     socket.on("disconnect", async () => {
       log.info("Socket.io disconnected");
+
+      if (sessionId) {
+        transfers.clearSession(sessionId);
+      }
 
       if (ServerQuery instanceof TeamSpeak) {
         try {

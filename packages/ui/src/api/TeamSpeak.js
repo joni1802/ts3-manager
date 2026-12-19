@@ -237,6 +237,44 @@ TeamSpeak.downloadFile = (path, cid, cpw = "") => {
   });
 };
 
+/**
+ * Start a file download on the server. The server keeps the transfer key and
+ * the port and only returns an opaque transfer id which has to be used for the
+ * /api/download request.
+ */
+TeamSpeak.initDownload = ({ path, cid, cpw = "", seekpos = 0, clientftfid }) => {
+  return new Promise((resolve, reject) => {
+    socket.emit(
+      "teamspeak-initdownload",
+      { path, cid, cpw, seekpos, clientftfid },
+      (response) => handleResponse(response, resolve, reject)
+    );
+  });
+};
+
+/**
+ * Start a file upload on the server. The server keeps the transfer key and
+ * the port and only returns an opaque transfer id which has to be used for the
+ * /api/upload request.
+ */
+TeamSpeak.initUpload = ({
+  clientftfid,
+  name,
+  cid,
+  size,
+  cpw = "",
+  overwrite = 1,
+  resume = 0,
+}) => {
+  return new Promise((resolve, reject) => {
+    socket.emit(
+      "teamspeak-initupload",
+      { clientftfid, name, cid, size, cpw, overwrite, resume },
+      (response) => handleResponse(response, resolve, reject)
+    );
+  });
+};
+
 TeamSpeak.reconnect = () => {
   return new Promise((resolve, reject) => {
     socket.emit(

@@ -82,33 +82,28 @@ export default {
     },
   },
   methods: {
-    getDownloadUrl(ftkey, port, size, name) {
+    getDownloadUrl(transferId) {
       let base = process.env.VUE_APP_WEBSOCKET_URI || window.location.origin;
       let url = new URL("/api/download", base);
 
-      url.searchParams.append("ftkey", ftkey);
-      url.searchParams.append("port", port);
-      url.searchParams.append("size", size);
-      url.searchParams.append("name", name);
+      url.searchParams.append("id", transferId);
 
       return url.href;
     },
     initFileDownload(cpw = "", seekpos = 0) {
-      return this.$TeamSpeak
-        .execute("ftinitdownload", {
-          clientftfid: this.getClientFileTransferId(),
-          name: this.getFilePath(this.item.path, this.item.name),
-          cid: this.item.cid,
-          cpw,
-          seekpos,
-        })
-        .then((res) => res[0]);
+      return this.$TeamSpeak.initDownload({
+        path: this.getFilePath(this.item.path, this.item.name),
+        cid: this.item.cid,
+        cpw,
+        seekpos,
+        clientftfid: this.getClientFileTransferId(),
+      });
     },
     async downloadFile() {
       try {
         let { name } = this.item;
-        let { ftkey, port, size } = await this.initFileDownload();
-        let url = this.getDownloadUrl(ftkey, port, size, name);
+        let { transferId } = await this.initFileDownload();
+        let url = this.getDownloadUrl(transferId);
 
         window.open(url);
       } catch (err) {

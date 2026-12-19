@@ -8,20 +8,21 @@ const config = require("../config");
 const express = require("express");
 const router = express.Router();
 const jwt = require("jsonwebtoken");
-const { TeamSpeak } = require("ts3-nodejs-library");
-const { logger, whitelist } = require("../utils");
+const { logger, whitelist, sanatizer, transfers } = require("../utils");
 const { Socket } = require("net");
 const Busboy = require("busboy");
-const Path = require("path");
 const fetch = require("node-fetch");
-const { sanatizer } = require("../utils");
 
 /**
- * Get the ip address or hostname of the TeamSpeak server by decoding the cookie
+ * Get the ip address of the TeamSpeak server by decoding the cookie
  * on every request.
+ *
+ * The ip address is already resolved and pinned when the session token gets
+ * issued. Re-resolving the hostname here would make the routes vulnerable to
+ * DNS rebinding.
  */
-router.use(async (req, res, next) => {
-  let { token, serverId } = req.cookies;
+router.use((req, res, next) => {
+  let { token } = req.cookies;
   let ip = req.headers["x-forwarded-for"] || req.connection.remoteAddress;
   let log = logger.child({ client: ip });
 
@@ -32,7 +33,14 @@ router.use(async (req, res, next) => {
 
     whitelist.check(decoded.host);
 
-    res.locals.host = sanatizer.sanatizeHostname(decoded.host);
+    if (!decoded.sessionId) {
+      throw new Error("Invalid session token");
+    }
+
+    res.locals.sessionId = decoded.sessionId;
+    res.locals.host = decoded.ip
+      ? sanatizer.sanatizeHostname(decoded.ip)
+      : sanatizer.sanatizeHostname(decoded.host);
 
     next();
   } catch (err) {
@@ -43,23 +51,47 @@ router.use(async (req, res, next) => {
 /**
  * Download file from the server.
  */
-router.get("/download", async (req, res, next) => {
-  try {
-    let { ftkey, size, name } = req.query;
+router.get("/download", (req, res, next) => {
+  let { log, host } = res.locals;
 
-    let port = sanatizer.sanatizePort(req.query.port);
-    let { log, host } = res.locals;
+  try {
+    let transfer = transfers.get(req.query.id);
+
+    if (transfer.direction !== "download") {
+      throw new Error("Invalid file transfer");
+    }
+
+    if (transfer.sessionId !== res.locals.sessionId) {
+      transfers.remove(transfer.id);
+
+      throw new Error("Invalid file transfer session");
+    }
+
+    // Only connect to the ip address which was pinned for this session.
+    if (transfer.ip !== host) {
+      transfers.remove(transfer.id);
+
+      throw new Error("Invalid file transfer target");
+    }
+
     let socket = new Socket();
 
-    socket.connect(port, host);
+    socket.setTimeout(30000);
 
     socket.on("connect", () => {
-      res.setHeader("content-disposition", `attachment; filename=${name}`);
-      res.setHeader("content-length", size);
+      // The transfer id can only be used once.
+      transfers.remove(transfer.id);
 
-      socket.write(ftkey);
+      res.setHeader(
+        "content-disposition",
+        `attachment; filename="${sanatizer.sanatizeFilename(transfer.name)}"`
+      );
+      res.setHeader("content-type", "application/octet-stream");
+      res.setHeader("content-length", transfer.size);
 
-      log.info(`Downloading file ${name}`);
+      log.info(`Downloading file ${transfer.name}`);
+
+      socket.write(transfer.ftkey);
 
       socket.pipe(res);
     });
@@ -67,8 +99,22 @@ router.get("/download", async (req, res, next) => {
     socket.on("error", (err) => {
       socket.destroy();
 
+      transfers.remove(transfer.id);
+
       next(err);
     });
+
+    socket.on("timeout", () => {
+      log.warn(`Timeout while downloading file ${transfer.name}`);
+
+      socket.destroy();
+
+      if (!res.headersSent) {
+        next(new Error("File transfer timed out"));
+      }
+    });
+
+    socket.connect(transfer.port, host);
   } catch (err) {
     next(err);
   }
@@ -77,41 +123,67 @@ router.get("/download", async (req, res, next) => {
 /**
  * Upload file to the server
  */
-router.post("/upload", async (req, res, next) => {
-  let ftkey = req.headers["x-file-transfer-key"];
-  let port = sanatizer.sanatizePort(req.headers["x-file-transfer-port"]);
-  let { log, host } = res.locals;
-  let busboy = new Busboy({ headers: req.headers });
-  let socket = new Socket();
+router.post("/upload", (req, res, next) => {
+  let { log } = res.locals;
 
   try {
-    busboy.on("file", async (fieldname, file, filename, encoding, mimetype) => {
-      socket.setTimeout(5000);
+    let transfer = transfers.get(req.headers["x-file-transfer-id"]);
 
-      socket.connect(port, host);
+    if (transfer.direction !== "upload") {
+      throw new Error("Invalid file transfer");
+    }
+
+    if (transfer.sessionId !== res.locals.sessionId) {
+      transfers.remove(transfer.id);
+
+      throw new Error("Invalid file transfer session");
+    }
+
+    // Only connect to the ip address which was pinned for this session.
+    if (transfer.ip !== res.locals.host) {
+      transfers.remove(transfer.id);
+
+      throw new Error("Invalid file transfer target");
+    }
+
+    let socket = new Socket();
+    let busboy = new Busboy({ headers: req.headers });
+
+    busboy.on("file", (fieldname, file, filename) => {
+      socket.setTimeout(30000);
+
+      socket.connect(transfer.port, res.locals.host);
 
       socket.on("connect", () => {
-        socket.write(ftkey);
+        socket.write(transfer.ftkey);
 
         log.info(`Start uploading file "${filename}"`);
 
         file.pipe(socket);
       });
 
-      socket.on("error", async (err) => {
+      socket.on("error", (err) => {
         socket.destroy();
+
+        transfers.remove(transfer.id);
 
         next(err);
       });
 
       socket.on("timeout", () => {
-        log.info(`Stopped uploading file "${filename}"`);
+        log.warn(`Stopped uploading file "${filename}"`);
 
-        socket.end();
+        socket.destroy();
+
+        if (!res.headersSent) {
+          next(new Error("File transfer timed out"));
+        }
       });
 
-      busboy.on("finish", async () => {
+      busboy.on("finish", () => {
         log.info(`Finished uploading file "${filename}"`);
+
+        transfers.remove(transfer.id);
 
         socket.end();
 
@@ -145,13 +217,17 @@ router.get("/teamspeak-versions", async (req, res, next) => {
  * Handle errors.
  * This middleware needs to have 4 arguments in the callback function.
  * Otherwise express.js will not handle it as an error middleware.
+ *
+ * The original error message is only logged, never returned to the client.
+ * Raw socket errors (e.g. "connect ECONNREFUSED 127.0.0.1:6379") would leak
+ * information about the network the TeamSpeak server lives in.
  */
 router.use((error, req, res, next) => {
   let { log } = res.locals;
 
   log.error(error.message);
 
-  res.status(400).send(error.message);
+  res.status(400).json({ message: "Request failed" });
 });
 
 module.exports = router;

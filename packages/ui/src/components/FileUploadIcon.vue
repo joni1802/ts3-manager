@@ -86,17 +86,15 @@ export default {
         .then((res) => res[0]);
     },
     initFileUpload(file, overwrite = 1, resume = 0, cpw = "") {
-      return this.$TeamSpeak
-        .execute("ftinitupload", {
-          clientftfid: file.clientftfid,
-          name: file.filePath,
-          cid: file.cid,
-          size: file.fileSize,
-          cpw,
-          overwrite,
-          resume,
-        })
-        .then((res) => res[0]);
+      return this.$TeamSpeak.initUpload({
+        clientftfid: file.clientftfid,
+        name: file.filePath,
+        cid: file.cid,
+        size: file.fileSize,
+        cpw,
+        overwrite,
+        resume,
+      });
     },
     watchQueue() {
       this.queueWatcher = this.$watch("$store.state.uploads.queue", () => {
@@ -109,15 +107,14 @@ export default {
     getFileInQueue(clientftfid) {
       return this.uploadQueue.find((file) => file.clientftfid === clientftfid);
     },
-    uploadFile(blob, clientftfid, ftkey, port, sendedBytes = 0) {
+    uploadFile(blob, clientftfid, transferId, sendedBytes = 0) {
       let formData = new FormData();
 
       formData.append("file", blob);
 
       return axios({
         headers: {
-          "x-file-transfer-key": ftkey,
-          "x-file-transfer-port": port,
+          "x-file-transfer-id": transferId,
         },
         method: "POST",
         url: this.getUploadUrl(),
@@ -149,20 +146,19 @@ export default {
         file.uploading = true;
 
         if (file.progress) {
-          let { ftkey, port } = await this.initFileUpload(file, 0, 1);
+          let { transferId } = await this.initFileUpload(file, 0, 1);
           let { size } = await this.getFileInfo(file.cid, file.filePath);
 
           await this.uploadFile(
             file.blob.slice(size),
             clientftfid,
-            ftkey,
-            port,
+            transferId,
             size
           );
         } else {
-          let { ftkey, port } = await this.initFileUpload(file);
+          let { transferId } = await this.initFileUpload(file);
 
-          await this.uploadFile(file.blob, clientftfid, ftkey, port);
+          await this.uploadFile(file.blob, clientftfid, transferId);
         }
 
         this.$store.commit("removeFileFromQueue", clientftfid);

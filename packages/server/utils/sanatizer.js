@@ -9,7 +9,7 @@
  * @returns {String}
  */
 const sanatizeHostname = function (input) {
-  const host = input.replace(/[^A-Za-z0-9.:-]/g, "");
+  const host = String(input || "").replace(/[^A-Za-z0-9.:-]/g, "");
 
   // The ts3-nodejs-library tries to connect to 127.0.0.1 if the host property is empty.
   // For security reasons this is not allowed.
@@ -26,7 +26,20 @@ const sanatizeHostname = function (input) {
  * @returns {String}
  */
 const sanatizeUsername = function (input) {
-  return input.replace(/[^A-Za-z]/g, "");
+  return String(input || "").replace(/[^A-Za-z]/g, "");
+};
+
+/**
+ * Removes characters which could break the content-disposition header.
+ * @param {String} input
+ * @returns {String}
+ */
+const sanatizeFilename = function (input) {
+  const filename = String(input || "")
+    .replace(/[\r\n"']/g, "")
+    .trim();
+
+  return filename || "file";
 };
 
 /**
@@ -73,12 +86,38 @@ const sanatizeProtocol = function (input) {
  * @returns {Options}
  */
 const sanatizeOptions = function (options) {
+  if (!options || typeof options !== "object") {
+    throw new Error("Missing connection options");
+  }
+
+  const username = String(options.username || "");
+  const password = String(options.password || "");
+
+  /**
+   * The TS3-NodeJS-Library only sends the `login` command if both a username
+   * and a password are set (see handleReady). Without a login the TeamSpeak
+   * server answers the `version` command as an anonymous guest and the
+   * connection is reported as "connected". That allowed anyone to mint a
+   * session token without any credentials (GHSA-h642-gph9-39c3).
+   */
+  if (!username || !password) {
+    throw new Error("ServerQuery username and password are required");
+  }
+
+  const sanatizedUsername = sanatizeUsername(username);
+
+  // A username which is completely stripped by the sanatizer (e.g. "123")
+  // would silently turn into an anonymous guest login.
+  if (!sanatizedUsername || sanatizedUsername !== username) {
+    throw new Error("Invalid ServerQuery username");
+  }
+
   return {
     host: sanatizeHostname(options.host),
     queryport: sanatizePort(options.queryport),
     protocol: sanatizeProtocol(options.protocol),
-    username: sanatizeUsername(options.username),
-    password: options.password,
+    username: sanatizedUsername,
+    password,
   };
 };
 
@@ -86,4 +125,5 @@ module.exports = {
   sanatizeOptions,
   sanatizePort,
   sanatizeHostname,
+  sanatizeFilename,
 };
