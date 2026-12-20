@@ -77,11 +77,18 @@ socket.init = (server, corsOptions) => {
         acknowledge(fn, {
           message: err.message,
           id: err.id,
+          msg: err.msg,
+          extraMsg: err.extraMsg,
+          failedPermid: err.failedPermid,
           connected: true,
         });
       } else {
         acknowledge(fn, {
           message: err.message,
+          id: err.id,
+          msg: err.msg,
+          extraMsg: err.extraMsg,
+          failedPermid: err.failedPermid,
           connected: false,
         });
       }

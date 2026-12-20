@@ -17,7 +17,7 @@
             <v-switch v-model="showNotifications"></v-switch>
           </v-list-item-action>
           <v-list-item-content>
-            <v-list-item-title>Enable Notifications</v-list-item-title>
+            <v-list-item-title>{{ $t('misc.enableNotifications') }}</v-list-item-title>
           </v-list-item-content>
         </v-list-item>
       </v-list>
@@ -25,20 +25,22 @@
       <v-list v-if="showNotifications">
         <v-list-item v-if="!countNotifications">
           <v-list-item-content>
-            <v-list-item-title>No Notifications</v-list-item-title>
+            <v-list-item-title>{{ $t('misc.noNotifications') }}</v-list-item-title>
           </v-list-item-content>
         </v-list-item>
         <v-list-item
           v-for="notification in notifications"
           :href="notification.link"
           target="_blank"
-          :key="notification.title"
+          :key="`${notification.titleKey}-${notification.params.version}`"
         >
           <v-list-item-action>
             <v-icon>{{ notification.icon }}</v-icon>
           </v-list-item-action>
           <v-list-item-content>
-            <v-list-item-title v-html="notification.title"></v-list-item-title>
+            <v-list-item-title
+              v-html="$t(notification.titleKey, notification.params)"
+            ></v-list-item-title>
           </v-list-item-content>
         </v-list-item>
       </v-list>
@@ -154,8 +156,13 @@ export default {
         ? true
         : false;
     },
-    createNotification({ link = "", title, icon = "mdi-information" }) {
-      this.notifications.push({ link, title, icon });
+    createNotification({
+      link = "",
+      titleKey,
+      params = {},
+      icon = "mdi-information",
+    }) {
+      this.notifications.push({ link, titleKey, params, icon });
     },
     async init() {
       try {
@@ -170,8 +177,10 @@ export default {
         ) {
           this.createNotification({
             link: this.URL.ts3Manager[1],
-            title: `New TS3-Manager <b>${(() =>
-              this.latestTSMRelease.name)()}</b> Is Out Now`,
+            titleKey: "feedback.tsManagerUpdate",
+            params: {
+              version: this.latestTSMRelease.name,
+            },
             icon: "mdi-update",
           });
         }
@@ -184,8 +193,10 @@ export default {
         ) {
           this.createNotification({
             link: `https://teamspeak.com`,
-            title: `New TeamSpeak Server Version <b>${(() =>
-              this.latestTeamSpeakVersion)()}</b> Available`,
+            titleKey: "feedback.teamSpeakUpdate",
+            params: {
+              version: this.latestTeamSpeakVersion,
+            },
             icon: "mdi-update",
           });
         }
